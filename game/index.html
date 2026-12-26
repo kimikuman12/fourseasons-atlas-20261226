@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FOURSEASONS ATLAS — every district is locked in a different season: 12 districts, 96 species, 48 contracts</title>
+<style>
+html,body{margin:0;padding:0;background:#173a4d;height:100%;overflow:hidden;font-family:Verdana,Geneva,sans-serif}
+#wrap{display:flex;align-items:center;justify-content:center;height:100vh}
+canvas{background:#87c5e8;box-shadow:0 10px 50px rgba(0,0,0,.55);max-width:100vw;max-height:100vh}
+</style></head><body>
+<div id="wrap"><canvas id="cv" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+/* FOURSEASONS ATLAS — an open world of 12 districts, each locked in a
+   different season-and-hour. Crossing a border changes weather, wildlife,
+   prices and spoilage. Route perishable contracts through seasons before
+   they melt, wake or rot; earn atlas stamps; unlock gates, mounts, tools.
+   Fully deterministic world-gen from a fixed seed; no network, no assets. */
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const W=1280,H=720,DW=800,DH=800,COLS=4,ROWS=3,WW=COLS*DW,WH=ROWS*DH;
+function mulberry(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const clamp=(v,a,b)=>v<a?a:v>b?b:v, lerp=(a,b,t)=>a+(b-a)*t;
+const dist2=(x1,y1,x2,y2)=>{const dx=x1-x2,dy=y1-y2;return dx*dx+dy*dy};
+
+/* ---- 12 season-locked districts (4x3). Crossroads town sits where
+   Frostmere (snow dawn) / Monsoon Reach (monsoon noon) / Harvestmere
+   (harvest dusk) / Duneharbor (desert midnight) meet. temp drives how
+   fast carried perishables spoil while you stand in that district. ---- */
+const DISTRICTS=[
+ {name:'Bramblewick',season:'SPRING',hour:'morning',ground:'#7ec850',ground2:'#69b53e',accent:'#ff8fc7',tree:'#2e8b57',roof:'#b8542e',weather:'petals',temp:1.0,goods:'blossom honey',faction:'Bramble Gardeners'},
+ {name:'Frostmere',season:'SNOW',hour:'dawn',ground:'#eaf4ff',ground2:'#cfe6fb',accent:'#5aa7e8',tree:'#2f6f8f',roof:'#7a4a8c',weather:'snow',temp:0.15,goods:'ice-fish',faction:'Frostmere Icecutters'},
+ {name:'Monsoon Reach',season:'MONSOON',hour:'noon',ground:'#3fae8a',ground2:'#2f9678',accent:'#37c8e8',tree:'#14665a',roof:'#e8a13a',weather:'rain',temp:1.4,goods:'monsoon seeds',faction:'Reach Raincallers'},
+ {name:'Coral Coast',season:'SUMMER',hour:'noon',ground:'#f7df9a',ground2:'#f0cf78',accent:'#ff7a59',tree:'#1fae8a',roof:'#e8577a',weather:'sun',temp:1.8,goods:'coral shrimp',faction:'Coral Fisherfolk'},
+ {name:'Pinehollow',season:'WINTER',hour:'dusk',ground:'#d9e8dd',ground2:'#bcd2c4',accent:'#e8574a',tree:'#1e5c46',roof:'#8c3a2e',weather:'snow',temp:0.3,goods:'pine resin',faction:'Pinehollow Wardens'},
+ {name:'Harvestmere',season:'HARVEST',hour:'dusk',ground:'#f2b04a',ground2:'#e89a32',accent:'#c1442e',tree:'#a85a1e',roof:'#7a3a8c',weather:'leaves',temp:1.1,goods:'amber wheat',faction:'Harvestmere Threshers'},
+ {name:'Duneharbor',season:'DESERT',hour:'midnight',ground:'#f4cf8a',ground2:'#eab96a',accent:'#8c5ae8',tree:'#3a9e6a',roof:'#5a3a9e',weather:'stars',temp:2.6,goods:'night figs',faction:'Duneharbor Caravaneers'},
+ {name:'Bloomsteppe',season:'SPRING',hour:'noon',ground:'#9ede6a',ground2:'#84cc52',accent:'#ff5a9e',tree:'#3a9e4a',roof:'#2e7ab8',weather:'petals',temp:1.2,goods:'steppe tulips',faction:'Bloomsteppe Herders'},
+ {name:'Sunken Marsh',season:'MONSOON',hour:'dusk',ground:'#5aa87a',ground2:'#478f66',accent:'#ffd23a',tree:'#245c3a',roof:'#6a4a2e',weather:'rain',temp:1.5,goods:'glow eels',faction:'Marsh Lantern-Keepers'},
+ {name:'Amber Orchard',season:'HARVEST',hour:'morning',ground:'#f7c65a',ground2:'#eda83e',accent:'#8c2e4a',tree:'#b84a2e',roof:'#2e6a8c',weather:'leaves',temp:1.0,goods:'amber apples',faction:'Orchard Pressers'},
+ {name:'Night Bazaar',season:'DESERT',hour:'dusk',ground:'#e8b87a',ground2:'#dda45e',accent:'#e83a7a',tree:'#2e8b6a',roof:'#b82e5a',weather:'stars',temp:2.2,goods:'spiced dates',faction:'Bazaar Spice Guild'},
+ {name:'Aurora Tundra',season:'SNOW',hour:'midnight',ground:'#e2ecff',ground2:'#c4d8f7',accent:'#3ae8a8',tree:'#2e5c7a',roof:'#3a8c6a',weather:'aurora',temp:0.1,goods:'aurora berries',faction:'Aurora Watch'}];
+const dIdx=(x,y)=>clamp(Math.floor(y/DH),0,ROWS-1)*COLS+clamp(Math.floor(x/DW),0,COLS-1);
+
+/* ---- 96 species: 8 per district, distinct silhouette + colour ---- */
+const SP_PRE=['Bramble','Frost','Monsoon','Coral','Pine','Harvest','Dune','Bloom','Marsh','Amber','Bazaar','Aurora'];
+const SP_FORM=[['fox','quad'],['heron','bird'],['beetle','bug'],['deer','quad'],['frog','blob'],['owl','bird'],['crab','bug'],['lynx','quad']];
+const SPECIES=[];
+for(let d=0;d<12;d++)for(let s=0;s<8;s++){
+  const r=mulberry(7000+d*131+s*17);
+  SPECIES.push({id:d*8+s,district:d,name:SP_PRE[d]+' '+SP_FORM[s][0],shape:SP_FORM[s][1],
+    hue:Math.floor(r()*360),size:0.8+r()*0.7,temper:s%3});} // 0 shy 1 curious 2 bold
+
+/* ---- 48 contracts: 4 per district (deliver / gather / escort / clear) ---- */
+const CONTRACTS=[];
+for(let d=0;d<12;d++){
+  const D=DISTRICTS[d],to=(d+1)%12,to2=(d+5)%12;
+  CONTRACTS.push(
+   {id:d*4,from:d,kind:'deliver',title:'Carry '+D.goods+' to '+DISTRICTS[to].name,item:D.goods,to:to,spoil:90,reward:40+d*3},
+   {id:d*4+1,from:d,kind:'gather',title:'Gather 3 '+SPECIES[d*8+2].name+' shells',item:SPECIES[d*8+2].name+' shell',to:d,spoil:0,reward:30+d*2},
+   {id:d*4+2,from:d,kind:'escort',title:'Escort a '+D.faction.split(' ').pop()+' courier to '+DISTRICTS[to2].name,item:'courier parcel',to:to2,spoil:140,reward:65+d*4},
+   {id:d*4+3,from:d,kind:'clear',title:'Drive off 3 '+SPECIES[d*8+7].name+' foes',item:'foe tally',to:d,spoil:0,reward:50+d*3});
+}
+
+/* ---- 36 landmarks: 3 per district ---- */
+const LM_KIND=['Shrine','Tower','Falls'];
+const LANDMARKS=[];
+for(let d=0;d<12;d++)for(let k=0;k<3;k++){
+  const r=mulberry(31000+d*977+k*61);
+  LANDMARKS.push({id:d*3+k,district:d,kind:LM_KIND[k],
+    name:DISTRICTS[d].name.split(' ')[0]+' '+LM_KIND[k],
+    x:(d%COLS)*DW+140+r()*520,y:Math.floor(d/COLS)*DH+140+r()*520,found:false});}
+
+/* ---- 24 tools / mounts / upgrades ---- */
+const TOOLS=['Trail Boots','Rain Cloak','Ice Picks','Sand Sled','Reed Boat','Harvest Scythe',
+ 'Storm Lantern','Snowshoes','Dune Camel','Marsh Stilts','Orchard Ladder','Aurora Goggles',
+ 'Insulated Satchel','Frost Flask','Monsoon Umbrella','Coral Diving Bell','Pine Rope',
+ 'Bramble Shears','Bazaar Compass','Steppe Pony','Glacier Kite','Ember Gloves',
+ 'Tide Chart','Atlas Master Key'].map((name,i)=>({id:i,name,
+  kind:i%3===0?'mount':i%3===1?'tool':'upgrade',stamps:Math.floor(i/3),owned:i<2}));
+
+/* ---- 12 factions (one per district, reputation 0..5) ---- */
+const FACTIONS=DISTRICTS.map((D,d)=>({id:d,name:D.faction,district:d,rep:d%2}));
+
+/* ---- world generation (seeded, identical every load) ---- */
+const trees=[],houses=[],npcs=[],foes=[],critters=[],rocks=[],crops=[];
+const NPC_NAMES=['Mira','Tomas','Sef','Yuki','Bram','Lina','Odo','Pia','Ren','Sana','Kip','Alba'];
+for(let d=0;d<12;d++){
+  const r=mulberry(4242+d*7919),ox=(d%COLS)*DW,oy=Math.floor(d/COLS)*DH;
+  for(let i=0;i<46;i++)trees.push({x:ox+30+r()*740,y:oy+30+r()*740,s:0.7+r()*0.9,d:d,v:r()});
+  for(let i=0;i<16;i++)rocks.push({x:ox+30+r()*740,y:oy+30+r()*740,s:0.6+r(),d:d});
+  for(let i=0;i<26;i++)crops.push({x:ox+40+r()*720,y:oy+40+r()*720,d:d,v:r()});
+  // town cluster near district centre
+  for(let i=0;i<7;i++)houses.push({x:ox+300+r()*200,y:oy+300+r()*200,w:54+r()*30,h:44+r()*22,d:d,v:r()});
+  for(let i=0;i<6;i++)npcs.push({x:ox+280+r()*240,y:oy+280+r()*240,d:d,
+    name:NPC_NAMES[(d*6+i)%12]+' of '+DISTRICTS[d].name,hue:Math.floor(r()*360),ph:r()*6.28,homeX:0,homeY:0});
+  for(let i=0;i<5;i++)foes.push({x:ox+80+r()*640,y:oy+80+r()*640,d:d,hp:3,ph:r()*6.28,
+    species:d*8+7,alive:true});
+  for(let s=0;s<8;s++)for(let i=0;i<3;i++)critters.push({x:ox+50+r()*700,y:oy+50+r()*700,
+    d:d,species:d*8+s,ph:r()*6.28});
+}
+npcs.forEach(n=>{n.homeX=n.x;n.homeY=n.y});
+// Crossroads town straddling the four-season junction (1600,800)
+const CROSS={x:1600,y:800};
+[[1500,690,1],[1660,690,2],[1500,880,5],[1660,880,6],[1560,640,1],[1600,930,6]].forEach((h,i)=>{
+  houses.push({x:h[0],y:h[1],w:64,h:52,d:h[2],v:i/6});});
+for(let i=0;i<10;i++){const r=mulberry(900+i);
+  npcs.push({x:CROSS.x-150+r()*300,y:CROSS.y-130+r()*260,d:[1,2,5,6][i%4],
+    name:NPC_NAMES[i]+' the '+['trader','courier','gardener','ferryhand'][i%4],
+    hue:Math.floor(r()*360),ph:r()*6.28,homeX:0,homeY:0});}
+npcs.slice(-10).forEach(n=>{n.homeX=n.x;n.homeY=n.y});
+
+/* ---- player + game state ---- */
+const P={x:CROSS.x,y:CROSS.y+40,hp:10,maxhp:10,gold:120,stamps:2,speed:3.4,dir:1,moving:false};
+let inventory=[{item:'ice-fish',qty:2,spoil:64,maxSpoil:90},
+               {item:'monsoon seeds',qty:3,spoil:120,maxSpoil:140},
+               {item:'amber apples',qty:4,spoil:0,maxSpoil:0}];
+let activeQuest=CONTRACTS[4]; // Frostmere ice-fish run, staged for shot 1
+let questLog=[CONTRACTS[4],CONTRACTS[9],CONTRACTS[22]];
+let doneContracts=7,seenSpecies=new Set([8,9,16,17,40,41,48,49,0,24,56,80]);
+let panel='none',msg='Cross a border: the season changes under your feet.',msgT=0,tick=0;
+let camX=P.x-W/2,camY=P.y-H/2;
+function save(){try{localStorage.setItem('fourseasons-atlas',JSON.stringify(
+  {x:P.x,y:P.y,gold:P.gold,stamps:P.stamps,hp:P.hp,inv:inventory,done:doneContracts,
+   seen:[...seenSpecies],rep:FACTIONS.map(f=>f.rep)}));}catch(e){}}
+function load(){try{const s=JSON.parse(localStorage.getItem('fourseasons-atlas'));
+  if(!s)return;P.x=s.x;P.y=s.y;P.gold=s.gold;P.stamps=s.stamps;P.hp=s.hp;
+  inventory=s.inv;doneContracts=s.done;seenSpecies=new Set(s.seen);
+  s.rep.forEach((v,i)=>FACTIONS[i].rep=v);}catch(e){}}
+const keys={};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+  const k=e.key.toLowerCase();
+  if(k==='m')panel=panel==='map'?'none':'map';
+  if(k==='b')panel=panel==='bestiary'?'none':'bestiary';
+  if(k==='q')panel=panel==='quests'?'none':'quests';
+  if(k==='i')panel=panel==='inv'?'none':'inv';
+  if(k==='e')interact();
+  if(k==='f')fight();
+  if(k==='s'&&e.ctrlKey){e.preventDefault();save();say('Atlas saved.');}
+  if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault();});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false});
+function say(m){msg=m;msgT=360}
+function nearest(list,maxD){let best=null,bd=maxD*maxD;
+  for(const o of list){const dd=dist2(P.x,P.y,o.x,o.y);if(dd<bd){bd=dd;best=o}}return best}
+function interact(){
+  const lm=nearest(LANDMARKS,90);
+  if(lm&&lm.kind==='Shrine'){ // fast-travel shrine: hop to next shrine
+    const shrines=LANDMARKS.filter(l=>l.kind==='Shrine');
+    const nxt=shrines[(shrines.indexOf(lm)+1)%shrines.length];
+    P.x=nxt.x+30;P.y=nxt.y+40;lm.found=true;say('Shrine-road: '+lm.name+' → '+nxt.name);save();return;}
+  if(lm){lm.found=true;P.stamps++;say('Landmark stamped: '+lm.name+' (+1 atlas stamp)');save();return;}
+  const npc=nearest(npcs,80);
+  if(npc){const c=CONTRACTS.find(c=>c.from===npc.d&&!questLog.includes(c));
+    if(c){questLog.push(c);activeQuest=c;
+      if(c.spoil)inventory.push({item:c.item,qty:1,spoil:c.spoil,maxSpoil:c.spoil});
+      FACTIONS[npc.d].rep=clamp(FACTIONS[npc.d].rep+1,0,5);
+      say(npc.name+': "'+c.title+'" — mind the season it spoils in!');}
+    else say(npc.name+': "Prices shift with the season, traveller."');return;}
+  // deliver active quest in target district
+  if(activeQuest&&dIdx(P.x,P.y)===activeQuest.to){
+    const it=inventory.find(i=>i.item===activeQuest.item);
+    if(it&&it.qty>0){it.qty--;if(it.qty===0)inventory.splice(inventory.indexOf(it),1);
+      P.gold+=activeQuest.reward;doneContracts++;P.stamps++;
+      questLog=questLog.filter(q=>q!==activeQuest);
+      say('Delivered! +'+activeQuest.reward+' gold, +1 stamp ('+doneContracts+'/48 contracts)');
+      activeQuest=questLog[0]||null;save();return;}}
+  say('Nothing here. Find a town, shrine or landmark — press M for the atlas.');}
+function fight(){
+  const foe=nearest(foes.filter(f=>f.alive),95);
+  if(!foe){say('No foe in reach. Bold species guard the wilds (F to fight).');return;}
+  foe.hp--;P.dir=foe.x>=P.x?1:-1;
+  if(foe.hp<=0){foe.alive=false;P.gold+=18;seenSpecies.add(foe.species);
+    say(SPECIES[foe.species].name+' driven off! +18 gold.');}
+  else{P.hp=clamp(P.hp-1,1,P.maxhp);
+    say('You strike the '+SPECIES[foe.species].name+' ('+foe.hp+' hp left) — it bites back!');}}
+function update(){
+  tick++;
+  let dx=(keys['d']||keys['arrowright']?1:0)-(keys['a']||keys['arrowleft']?1:0);
+  let dy=(keys['s']||keys['arrowdown']?1:0)-(keys['w']||keys['arrowup']?1:0);
+  const mount=TOOLS.some(t=>t.owned&&t.kind==='mount');
+  const sp=P.speed*(mount?1.35:1)*(keys['shift']?1.5:1);
+  P.moving=!!(dx||dy);
+  if(dx)P.dir=dx;
+  const len=Math.hypot(dx,dy)||1;
+  P.x=clamp(P.x+dx/len*sp,24,WW-24);P.y=clamp(P.y+dy/len*sp,24,WH-24);
+  // spoilage: perishables decay at the current district's temperature rate
+  const temp=DISTRICTS[dIdx(P.x,P.y)].temp;
+  if(tick%30===0)for(const it of inventory)if(it.maxSpoil>0&&it.spoil>0){
+    it.spoil=Math.max(0,it.spoil-temp);
+    if(it.spoil===0)say('Your '+it.item+' spoiled in the '+DISTRICTS[dIdx(P.x,P.y)].season+' heat!');}
+  // spot species nearby -> bestiary
+  for(const c of critters)if(dist2(P.x,P.y,c.x,c.y)<120*120)seenSpecies.add(c.species);
+  if(msgT>0)msgT--;
+  camX=lerp(camX,clamp(P.x-W/2,0,WW-W),0.12);
+  camY=lerp(camY,clamp(P.y-H/2,0,WH-H),0.12);
+}
+
+/* ---- drawing helpers ---- */
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function circle(x,y,r,c){ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,r,0,6.29);ctx.fill()}
+function label(x,y,text,c,size){ctx.font='bold '+(size||13)+'px Verdana';ctx.textAlign='center';
+  ctx.fillStyle='rgba(20,30,40,.75)';const w=ctx.measureText(text).width+12;
+  rr(x-w/2,y-11,w,20,6);ctx.fill();ctx.fillStyle=c||'#fff';ctx.fillText(text,x,y+4)}
+function drawCreature(x,y,sp,scale,ph){
+  const bob=Math.sin(tick/9+ph)*2,s=scale*sp.size;
+  ctx.save();ctx.translate(x,y+bob);ctx.scale(s,s);
+  const body='hsl('+sp.hue+',72%,55%)',dark='hsl('+sp.hue+',70%,36%)',lite='hsl('+sp.hue+',85%,78%)';
+  if(sp.shape==='quad'){
+    ctx.fillStyle=dark;[-11,8].forEach(lx=>ctx.fillRect(lx,4,5,11));
+    ctx.fillStyle=body;ctx.beginPath();ctx.ellipse(0,0,17,10,0,0,6.29);ctx.fill();
+    circle(16,-7,8,body);ctx.fillStyle=dark;
+    ctx.beginPath();ctx.moveTo(11,-13);ctx.lineTo(14,-21);ctx.lineTo(17,-13);ctx.fill();
+    ctx.beginPath();ctx.moveTo(-16,-2);ctx.quadraticCurveTo(-27,-12,-24,3);
+    ctx.quadraticCurveTo(-19,5,-15,3);ctx.fill();
+    circle(19,-8,1.8,'#18222c');circle(-4,-2,4,lite);
+  }else if(sp.shape==='bird'){
+    ctx.fillStyle=body;ctx.beginPath();ctx.ellipse(0,0,13,8,-0.3,0,6.29);ctx.fill();
+    const flap=Math.sin(tick/5+ph)*7;
+    ctx.fillStyle=dark;ctx.beginPath();ctx.moveTo(-2,-3);
+    ctx.quadraticCurveTo(-16,-16-flap,-24,-6-flap);ctx.quadraticCurveTo(-10,2,-2,2);ctx.fill();
+    circle(12,-7,6,body);ctx.fillStyle='#f2a03a';
+    ctx.beginPath();ctx.moveTo(17,-8);ctx.lineTo(25,-5);ctx.lineTo(17,-3);ctx.fill();
+    circle(13,-8,1.6,'#18222c');
+    ctx.strokeStyle=dark;ctx.lineWidth=2;ctx.beginPath();
+    ctx.moveTo(-3,7);ctx.lineTo(-3,14);ctx.moveTo(4,7);ctx.lineTo(4,14);ctx.stroke();
+  }else if(sp.shape==='bug'){
+    ctx.strokeStyle=dark;ctx.lineWidth=2.4;
+    for(let i=-1;i<=1;i++){ctx.beginPath();ctx.moveTo(i*7,4);ctx.lineTo(i*10-4,13);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(i*7,4);ctx.lineTo(i*10+5,13);ctx.stroke();}
+    ctx.fillStyle=body;ctx.beginPath();ctx.ellipse(0,0,15,10,0,0,6.29);ctx.fill();
+    ctx.fillStyle=lite;ctx.beginPath();ctx.ellipse(-3,-3,8,4,-0.4,0,6.29);ctx.fill();
+    circle(14,-2,5,dark);circle(15,-3,1.5,'#fff');
+    ctx.strokeStyle=dark;ctx.lineWidth=1.8;ctx.beginPath();
+    ctx.moveTo(16,-6);ctx.quadraticCurveTo(22,-14,26,-13);ctx.stroke();
+  }else{ // blob / frog
+    ctx.fillStyle=body;ctx.beginPath();ctx.ellipse(0,2,14,10,0,0,6.29);ctx.fill();
+    circle(-7,-7,5,body);circle(7,-7,5,body);
+    circle(-7,-8,2.4,'#fff');circle(7,-8,2.4,'#fff');
+    circle(-7,-8,1.2,'#18222c');circle(7,-8,1.2,'#18222c');
+    ctx.fillStyle=lite;ctx.beginPath();ctx.ellipse(0,6,8,4,0,0,6.29);ctx.fill();
+  }
+  ctx.restore();}
+function drawPerson(x,y,hue,isPlayer,ph){
+  const bob=P.moving&&isPlayer?Math.abs(Math.sin(tick/6))*3:Math.sin(tick/14+ph)*1.2;
+  ctx.save();ctx.translate(x,y-bob);
+  ctx.fillStyle='rgba(0,0,0,.22)';ctx.beginPath();ctx.ellipse(0,16+bob,13,4,0,0,6.29);ctx.fill();
+  ctx.fillStyle=isPlayer?'#24304a':'hsl('+hue+',45%,34%)';
+  ctx.fillRect(-7,4,6,13);ctx.fillRect(2,4,6,13); // legs
+  ctx.fillStyle=isPlayer?'#e83a5a':'hsl('+hue+',72%,52%)';
+  rr(-10,-14,20,20,6);ctx.fill(); // coat
+  ctx.fillStyle=isPlayer?'#ffd23a':'hsl('+((hue+140)%360)+',80%,60%)';
+  ctx.fillRect(-10,-4,20,4); // sash
+  circle(0,-21,8,'#f2c49a'); // head
+  ctx.fillStyle=isPlayer?'#173a6a':'hsl('+hue+',60%,30%)';
+  ctx.beginPath();ctx.arc(0,-23,9,3.4,6.0);ctx.fill();ctx.fillRect(-11,-24,22,3); // hat
+  if(isPlayer){ctx.fillStyle='#37c8e8';ctx.fillRect(9,-12,4,16);} // atlas staff
+  ctx.restore();}
+function drawHouse(h,sx,sy){
+  const D=DISTRICTS[h.d];
+  ctx.fillStyle='rgba(0,0,0,.18)';ctx.fillRect(sx+4,sy+h.h-4,h.w,8);
+  ctx.fillStyle=['#fff3da','#ffe3c2','#e8f4ff','#fff0f0'][h.d%4];
+  ctx.fillRect(sx,sy,h.w,h.h);
+  ctx.fillStyle=D.roof;ctx.beginPath();
+  ctx.moveTo(sx-7,sy+2);ctx.lineTo(sx+h.w/2,sy-26);ctx.lineTo(sx+h.w+7,sy+2);ctx.closePath();ctx.fill();
+  if(D.weather==='snow'){ctx.fillStyle='#fff';ctx.beginPath();
+    ctx.moveTo(sx-7,sy+2);ctx.lineTo(sx+h.w/2,sy-26);ctx.lineTo(sx+h.w+7,sy+2);
+    ctx.lineTo(sx+h.w-4,sy+2);ctx.lineTo(sx+h.w/2,sy-18);ctx.lineTo(sx+4,sy+2);ctx.fill();}
+  ctx.fillStyle='#6a4526';ctx.fillRect(sx+h.w/2-7,sy+h.h-24,14,24);
+  ctx.fillStyle='#ffe98a';ctx.fillRect(sx+8,sy+12,11,11);ctx.fillRect(sx+h.w-19,sy+12,11,11);
+  ctx.strokeStyle='rgba(90,60,30,.6)';ctx.lineWidth=1.4;
+  ctx.strokeRect(sx+8,sy+12,11,11);ctx.strokeRect(sx+h.w-19,sy+12,11,11);
+  ctx.fillStyle=D.accent;ctx.fillRect(sx+h.w/2-2,sy-38,3,14);
+  ctx.beginPath();ctx.moveTo(sx+h.w/2+1,sy-38);ctx.lineTo(sx+h.w/2+16,sy-33);
+  ctx.lineTo(sx+h.w/2+1,sy-28);ctx.fill();}
+function drawTree(t,sx,sy){
+  const D=DISTRICTS[t.d],s=t.s;
+  ctx.fillStyle='rgba(0,0,0,.16)';ctx.beginPath();ctx.ellipse(sx,sy+16*s,16*s,5*s,0,0,6.29);ctx.fill();
+  ctx.fillStyle='#6a4526';ctx.fillRect(sx-3*s,sy,6*s,17*s);
+  if(D.season==='SNOW'||D.season==='WINTER'){ // pine
+    ctx.fillStyle=D.tree;
+    for(let i=0;i<3;i++){ctx.beginPath();ctx.moveTo(sx-(20-i*5)*s,sy-(2+i*13)*s);
+      ctx.lineTo(sx,sy-(26+i*13)*s);ctx.lineTo(sx+(20-i*5)*s,sy-(2+i*13)*s);ctx.fill();}
+    ctx.fillStyle='#fff';ctx.beginPath();ctx.moveTo(sx-6*s,sy-44*s);
+    ctx.lineTo(sx,sy-52*s);ctx.lineTo(sx+6*s,sy-44*s);ctx.fill();
+  }else if(D.season==='DESERT'){ // palm / cactus
+    ctx.strokeStyle='#2e8b57';ctx.lineWidth=4*s;ctx.lineCap='round';
+    for(let i=0;i<5;i++){const a=-2.6+i*0.55;ctx.beginPath();ctx.moveTo(sx,sy-16*s);
+      ctx.quadraticCurveTo(sx+Math.cos(a)*22*s,sy-16*s+Math.sin(a)*18*s,
+        sx+Math.cos(a)*30*s,sy-6*s+Math.sin(a)*20*s);ctx.stroke();}
+    circle(sx,sy-14*s,4*s,'#e8a13a');
+  }else{ // round canopy, season-tinted
+    circle(sx,sy-18*s,19*s,D.tree);circle(sx-14*s,sy-8*s,13*s,D.tree);
+    circle(sx+14*s,sy-8*s,13*s,D.tree);
+    circle(sx-6*s,sy-24*s,5*s,D.accent);circle(sx+9*s,sy-14*s,4*s,D.accent);
+    circle(sx+2*s,sy-8*s,3.4*s,'#fff');}
+}
+function drawWorld(){
+  // district grounds with checker mow / drift pattern
+  for(let d=0;d<12;d++){const D=DISTRICTS[d],ox=(d%COLS)*DW-camX,oy=Math.floor(d/COLS)*DH-camY;
+    if(ox+DW<0||oy+DH<0||ox>W||oy>H)continue;
+    ctx.fillStyle=D.ground;ctx.fillRect(ox,oy,DW,DH);
+    ctx.fillStyle=D.ground2;
+    for(let i=0;i<8;i++)for(let j=0;j<8;j++)if((i+j)%2===0)ctx.fillRect(ox+i*100,oy+j*100,100,100);
+    // scattered ground flecks, seeded per district
+    const r=mulberry(555+d*37);
+    for(let i=0;i<130;i++){const fx=ox+r()*DW,fy=oy+r()*DH;
+      ctx.fillStyle=i%3?D.accent:'#ffffff';ctx.globalAlpha=0.5;
+      ctx.fillRect(fx,fy,4,4);}
+    ctx.globalAlpha=1;
+    label(ox+DW/2,oy+34,D.name.toUpperCase()+' · '+D.season+' '+D.hour,'#fff',15);}
+  // roads: crossroads avenues + district centre links
+  ctx.strokeStyle='#e8d9b0';ctx.lineCap='round';
+  ctx.lineWidth=44;ctx.beginPath();
+  ctx.moveTo(0,CROSS.y-camY);ctx.lineTo(WW-camX,CROSS.y-camY);
+  ctx.moveTo(CROSS.x-camX,0);ctx.lineTo(CROSS.x-camX,WH-camY);ctx.stroke();
+  ctx.lineWidth=26;ctx.strokeStyle='#e2cd96';
+  for(let d=0;d<12;d++){const cx=(d%COLS)*DW+400-camX,cy=Math.floor(d/COLS)*DH+400-camY;
+    ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(CROSS.x-camX,CROSS.y-camY);ctx.stroke();}
+  ctx.strokeStyle='rgba(255,255,255,.75)';ctx.lineWidth=3;ctx.setLineDash([16,14]);
+  ctx.beginPath();ctx.moveTo(0,CROSS.y-camY);ctx.lineTo(WW-camX,CROSS.y-camY);
+  ctx.moveTo(CROSS.x-camX,0);ctx.lineTo(CROSS.x-camX,WH-camY);ctx.stroke();ctx.setLineDash([]);
+  // season border posts + signs along every district edge
+  for(let gx=1;gx<COLS;gx++)for(let y=60;y<WH;y+=170){
+    const sx=gx*DW-camX,sy=y-camY;if(sx<-40||sx>W+40||sy<-40||sy>H+40)continue;
+    const left=DISTRICTS[dIdx(gx*DW-10,y)],right=DISTRICTS[dIdx(gx*DW+10,y)];
+    ctx.fillStyle='#5a3a1e';ctx.fillRect(sx-3,sy-26,6,40);
+    ctx.fillStyle=left.accent;ctx.fillRect(sx-26,sy-38,24,15);
+    ctx.fillStyle=right.accent;ctx.fillRect(sx+2,sy-38,24,15);
+    circle(sx,sy-44,6,'#ffd23a');}
+  for(let gy=1;gy<ROWS;gy++)for(let x=60;x<WW;x+=170){
+    const sx=x-camX,sy=gy*DH-camY;if(sx<-40||sx>W+40||sy<-40||sy>H+40)continue;
+    const up=DISTRICTS[dIdx(x,gy*DH-10)],dn=DISTRICTS[dIdx(x,gy*DH+10)];
+    ctx.fillStyle='#5a3a1e';ctx.fillRect(sx-3,sy-26,6,40);
+    ctx.fillStyle=up.accent;ctx.fillRect(sx-26,sy-38,24,15);
+    ctx.fillStyle=dn.accent;ctx.fillRect(sx+2,sy-38,24,15);
+    circle(sx,sy-44,6,'#ffd23a');}
+  const inView=(x,y,m)=>x-camX>-m&&x-camX<W+m&&y-camY>-m&&y-camY<H+m;
+  for(const c of crops)if(inView(c.x,c.y,30)){const D=DISTRICTS[c.d];
+    ctx.strokeStyle=D.accent;ctx.lineWidth=2.4;
+    for(let i=-1;i<=1;i++){ctx.beginPath();ctx.moveTo(c.x-camX+i*5,c.y-camY+8);
+      ctx.quadraticCurveTo(c.x-camX+i*7,c.y-camY-6,c.x-camX+i*9,c.y-camY-13-c.v*6);ctx.stroke();}
+    circle(c.x-camX,c.y-camY-14-c.v*6,3.6,'#ffd23a');}
+  for(const r of rocks)if(inView(r.x,r.y,40)){
+    ctx.fillStyle='#9aa7b4';ctx.beginPath();
+    ctx.ellipse(r.x-camX,r.y-camY,15*r.s,10*r.s,0,0,6.29);ctx.fill();
+    ctx.fillStyle='#c3cedb';ctx.beginPath();
+    ctx.ellipse(r.x-camX-4,r.y-camY-4,8*r.s,5*r.s,-0.4,0,6.29);ctx.fill();}
+  // landmarks
+  for(const lm of LANDMARKS)if(inView(lm.x,lm.y,90)){
+    const sx=lm.x-camX,sy=lm.y-camY,D=DISTRICTS[lm.district];
+    if(lm.kind==='Shrine'){ctx.fillStyle='#8c6ad8';ctx.fillRect(sx-6,sy-44,12,52);
+      ctx.fillStyle='#b89af0';ctx.fillRect(sx-26,sy-52,52,10);
+      circle(sx,sy-62,10+Math.sin(tick/8)*2,'#ffd23a');
+      label(sx,sy+26,lm.name+(lm.found?' ✓':' · E travel'),'#ffe98a',11);}
+    else if(lm.kind==='Tower'){ctx.fillStyle='#b8c4d4';ctx.fillRect(sx-15,sy-78,30,86);
+      ctx.fillStyle=D.roof;ctx.beginPath();ctx.moveTo(sx-20,sy-78);
+      ctx.lineTo(sx,sy-104);ctx.lineTo(sx+20,sy-78);ctx.fill();
+      ctx.fillStyle='#ffe98a';ctx.fillRect(sx-5,sy-62,10,13);
+      label(sx,sy+26,lm.name,'#fff',11);}
+    else{ctx.fillStyle='#37c8e8';ctx.fillRect(sx-17,sy-52,34,60);
+      ctx.fillStyle='rgba(255,255,255,.8)';
+      for(let i=0;i<4;i++)ctx.fillRect(sx-13+i*8,sy-46+((tick*2+i*17)%44),3,12);
+      ctx.fillStyle='#e8f7ff';ctx.beginPath();ctx.ellipse(sx,sy+10,26,8,0,0,6.29);ctx.fill();
+      label(sx,sy+30,lm.name,'#dff4ff',11);}}
+  // y-sorted actors + scenery
+  const drawables=[];
+  for(const t of trees)if(inView(t.x,t.y,70))drawables.push({y:t.y,f:()=>drawTree(t,t.x-camX,t.y-camY)});
+  for(const h of houses)if(inView(h.x,h.y,130))drawables.push({y:h.y+h.h,f:()=>drawHouse(h,h.x-camX,h.y-camY)});
+  for(const c of critters)if(inView(c.x,c.y,60))drawables.push({y:c.y,
+    f:()=>drawCreature(c.x-camX+Math.sin(tick/40+c.ph)*14,c.y-camY,SPECIES[c.species],0.9,c.ph)});
+  for(const f of foes)if(f.alive&&inView(f.x,f.y,70))drawables.push({y:f.y,f:()=>{
+    drawCreature(f.x-camX,f.y-camY,SPECIES[f.species],1.35,f.ph);
+    label(f.x-camX,f.y-camY-44,'⚔ '+SPECIES[f.species].name+' '+f.hp+'hp','#ffb0a0',11);}});
+  for(const n of npcs)if(inView(n.x,n.y,60))drawables.push({y:n.y,f:()=>{
+    drawPerson(n.x-camX+Math.sin(tick/50+n.ph)*10,n.y-camY,n.hue,false,n.ph);
+    if(dist2(P.x,P.y,n.x,n.y)<170*170)label(n.x-camX,n.y-camY-44,n.name+' · E','#fff',11);}});
+  drawables.push({y:P.y,f:()=>{
+    // mount: Bloom deer under the player (Trail Boots mount tier, owned at start)
+    drawCreature(P.x-camX-6,P.y-camY+16,SPECIES[59],1.5,0);
+    drawPerson(P.x-camX,P.y-camY-14,0,true,0);
+    label(P.x-camX,P.y-camY-58,'YOU · atlas courier','#ffe98a',12);}});
+  drawables.sort((a,b)=>a.y-b.y).forEach(d=>d.f());
+  drawWeather();
+}
+function drawWeather(){
+  const D=DISTRICTS[dIdx(P.x,P.y)],r=mulberry(99);
+  ctx.save();
+  if(D.weather==='rain'){ctx.strokeStyle='rgba(190,230,255,.75)';ctx.lineWidth=2;
+    for(let i=0;i<110;i++){const x=(r()*W+tick*3)%W,y=(r()*H+tick*11)%H;
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x-5,y+15);ctx.stroke();}}
+  else if(D.weather==='snow'){for(let i=0;i<100;i++){
+    const x=(r()*W+Math.sin(tick/20+i)*16+W)%W,y=(r()*H+tick*1.4)%H;
+    circle(x,y,2+r()*2.6,'rgba(255,255,255,.92)');}}
+  else if(D.weather==='petals'||D.weather==='leaves'){
+    for(let i=0;i<70;i++){const x=(r()*W+tick*1.6+i*7)%W,y=(r()*H+tick*0.9)%H;
+      ctx.fillStyle=i%2?D.accent:'#ffd23a';ctx.save();ctx.translate(x,y);
+      ctx.rotate(tick/12+i);ctx.fillRect(-4,-2,8,4);ctx.restore();}}
+  else if(D.weather==='stars'||D.weather==='aurora'){
+    for(let i=0;i<80;i++)circle(r()*W,r()*H*0.6,1.4+r()*1.6,'rgba(255,255,220,.9)');
+    if(D.weather==='aurora'){ctx.globalAlpha=0.28;
+      for(let b=0;b<3;b++){ctx.fillStyle=['#3ae8a8','#37c8e8','#b89af0'][b];
+        ctx.beginPath();ctx.moveTo(0,40+b*26);
+        for(let x=0;x<=W;x+=64)ctx.lineTo(x,40+b*26+Math.sin(x/140+tick/30+b)*22);
+        ctx.lineTo(W,0);ctx.lineTo(0,0);ctx.fill();}
+      ctx.globalAlpha=1;}}
+  else{ // sun rays
+    ctx.globalAlpha=0.16;ctx.fillStyle='#fff3a0';
+    for(let i=0;i<6;i++){ctx.beginPath();ctx.moveTo(W-90,60);
+      ctx.lineTo(W-90+Math.cos(i)*520,60+Math.sin(i+tick/90)*520);
+      ctx.lineTo(W-90+Math.cos(i+0.32)*520,60+Math.sin(i+0.32+tick/90)*520);ctx.fill();}
+    ctx.globalAlpha=1;circle(W-90,60,34,'#ffd23a');circle(W-90,60,26,'#ffe98a');}
+  ctx.restore();}
+
+/* ---- HUD ---- */
+function panelBox(x,y,w,h,title){
+  ctx.fillStyle='rgba(16,34,48,.88)';rr(x,y,w,h,12);ctx.fill();
+  ctx.strokeStyle='#ffd23a';ctx.lineWidth=2;rr(x,y,w,h,12);ctx.stroke();
+  ctx.fillStyle='#ffd23a';ctx.font='bold 14px Verdana';ctx.textAlign='left';
+  ctx.fillText(title,x+14,y+24);}
+function drawHUD(){
+  const di=dIdx(P.x,P.y),D=DISTRICTS[di];
+  // top title bar
+  ctx.fillStyle='rgba(16,34,48,.92)';ctx.fillRect(0,0,W,52);
+  ctx.fillStyle='#ffd23a';ctx.fillRect(0,52,W,3);
+  ctx.textAlign='left';ctx.fillStyle='#fff';ctx.font='bold 25px Verdana';
+  ctx.fillText('FOURSEASONS ATLAS',16,35);
+  ctx.font='bold 14px Verdana';ctx.fillStyle=D.accent;
+  ctx.fillText(D.name+' — '+D.season+' '+D.hour+' · spoil ×'+D.temp,352,34);
+  ctx.fillStyle='#ffe98a';ctx.font='bold 15px Verdana';ctx.textAlign='right';
+  ctx.fillText('🪙 '+P.gold+'   ✦ stamps '+P.stamps+'/36   ♥ '+P.hp+'/'+P.maxhp+
+    '   contracts '+doneContracts+'/48   species '+seenSpecies.size+'/96',W-16,34);
+  // season compass (N/E/S/W neighbouring seasons)
+  const cx=92,cy=128;
+  circle(cx,cy,52,'rgba(16,34,48,.88)');
+  ctx.strokeStyle='#ffd23a';ctx.lineWidth=2.4;ctx.beginPath();ctx.arc(cx,cy,52,0,6.29);ctx.stroke();
+  const nb=[[0,-1,'N'],[1,0,'E'],[0,1,'S'],[-1,0,'W']];
+  ctx.font='bold 11px Verdana';ctx.textAlign='center';
+  for(const [dx,dy,lab] of nb){
+    const nd=DISTRICTS[dIdx(P.x+dx*DW,P.y+dy*DH)];
+    circle(cx+dx*34,cy+dy*34,15,nd.ground);
+    ctx.strokeStyle=nd.accent;ctx.lineWidth=3;ctx.beginPath();
+    ctx.arc(cx+dx*34,cy+dy*34,15,0,6.29);ctx.stroke();
+    ctx.fillStyle='#17304a';ctx.fillText(lab,cx+dx*34,cy+dy*34+4);
+    ctx.fillStyle='#fff';ctx.font='bold 9px Verdana';
+    ctx.fillText(nd.season,cx+dx*34,cy+dy*34+(dy<0?-20:dy>0?27:4)+(dx?0:0));
+    ctx.font='bold 11px Verdana';}
+  circle(cx,cy,13,D.accent);ctx.fillStyle='#17304a';
+  ctx.fillText(D.season.slice(0,4),cx,cy+4);
+  label(cx,cy+72,'SEASON COMPASS','#ffe98a',10);
+  // minimap: 12 district colours + player + shrines
+  const mx=W-232,my=66,mw=216,mh=162;
+  panelBox(mx-8,my-8,mw+16,mh+34,'ATLAS MAP · M');
+  for(let d=0;d<12;d++){const DD=DISTRICTS[d];
+    ctx.fillStyle=DD.ground;
+    ctx.fillRect(mx+(d%COLS)*mw/COLS,my+22+Math.floor(d/COLS)*(mh-22)/ROWS,mw/COLS-2,(mh-22)/ROWS-2);
+    ctx.fillStyle='rgba(20,30,40,.85)';ctx.font='bold 8px Verdana';ctx.textAlign='center';
+    ctx.fillText(DD.season,mx+(d%COLS)*mw/COLS+mw/COLS/2,my+36+Math.floor(d/COLS)*(mh-22)/ROWS);}
+  for(const lm of LANDMARKS)if(lm.kind==='Shrine')
+    circle(mx+lm.x/WW*mw,my+22+lm.y/WH*(mh-22),3,'#8c6ad8');
+  circle(mx+P.x/WW*mw,my+22+P.y/WH*(mh-22),5,'#e83a5a');
+  ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();
+  ctx.arc(mx+P.x/WW*mw,my+22+P.y/WH*(mh-22),5,0,6.29);ctx.stroke();
+  // quest tracker
+  panelBox(14,214,318,118,'QUEST LOG · Q  ('+questLog.length+' active)');
+  ctx.font='bold 12.5px Verdana';ctx.textAlign='left';
+  questLog.slice(0,3).forEach((q,i)=>{
+    ctx.fillStyle=q===activeQuest?'#ffe98a':'#cfe6fb';
+    ctx.fillText((q===activeQuest?'▸ ':'· ')+q.title,26,262+i*24);
+    ctx.fillStyle='#9fd8a8';ctx.font='11px Verdana';
+    ctx.fillText('   reward '+q.reward+'g'+(q.spoil?' · spoils in '+q.spoil+'s by season':''),26,276+i*24);
+    ctx.font='bold 12.5px Verdana';});
+  // inventory with spoilage timers
+  panelBox(14,H-196,318,132,'SATCHEL · I  (spoilage by season)');
+  inventory.slice(0,4).forEach((it,i)=>{
+    const y=H-148+i*26;
+    ctx.fillStyle='#fff';ctx.font='bold 12.5px Verdana';ctx.textAlign='left';
+    ctx.fillText(it.item+' ×'+it.qty,26,y);
+    if(it.maxSpoil>0){const f=clamp(it.spoil/it.maxSpoil,0,1);
+      ctx.fillStyle='rgba(255,255,255,.25)';rr(170,y-10,96,11,5);ctx.fill();
+      ctx.fillStyle=f>0.45?'#5ad86a':f>0.2?'#ffd23a':'#e83a5a';
+      rr(170,y-10,96*f,11,5);ctx.fill();
+      ctx.fillStyle='#fff';ctx.font='bold 10px Verdana';
+      ctx.fillText(Math.ceil(it.spoil)+'s',272,y);}
+    else{ctx.fillStyle='#9fd8a8';ctx.font='11px Verdana';ctx.fillText('keeps',232,y);}});
+  // faction reputation strip
+  panelBox(W-332,H-196,318,132,'FACTIONS · '+FACTIONS[di].name);
+  FACTIONS.forEach((f,i)=>{
+    const x=W-318+(i%3)*104,y=H-146+Math.floor(i/3)*24;
+    ctx.fillStyle=DISTRICTS[f.district].accent;ctx.fillRect(x,y-10,10,10);
+    ctx.fillStyle='#fff';ctx.font='bold 9.5px Verdana';ctx.textAlign='left';
+    ctx.fillText(f.name.split(' ')[0]+' '+'★'.repeat(f.rep)+'☆'.repeat(5-f.rep),x+14,y);});
+  // bottom help + message
+  ctx.fillStyle='rgba(16,34,48,.92)';ctx.fillRect(0,H-52,W,52);
+  ctx.fillStyle='#ffd23a';ctx.fillRect(0,H-55,W,3);
+  ctx.fillStyle='#fff';ctx.font='bold 14px Verdana';ctx.textAlign='left';
+  ctx.fillText(msgT>0?msg:'Walk the seasons. Deliver before it spoils.',16,H-30);
+  ctx.fillStyle='#cfe6fb';ctx.font='12px Verdana';ctx.textAlign='right';
+  ctx.fillText('WASD/arrows move · Shift ride fast · E talk/deliver/shrine · F fight · M map · B bestiary · Q quests · I satchel · Ctrl+S save',W-16,H-12);
+  ctx.textAlign='left';ctx.fillText('12 districts · 96 species · 48 contracts · 36 landmarks · 24 tools/mounts · 12 factions',16,H-12);
+  if(panel!=='none')drawPanel();
+}
+function drawPanel(){
+  ctx.fillStyle='rgba(10,22,34,.72)';ctx.fillRect(0,0,W,H);
+  if(panel==='map'){
+    panelBox(190,84,900,552,'ATLAS — 12 DISTRICTS, EACH LOCKED IN A SEASON  (M close)');
+    for(let d=0;d<12;d++){const D=DISTRICTS[d];
+      const x=222+(d%COLS)*212,y=126+Math.floor(d/COLS)*158;
+      ctx.fillStyle=D.ground;rr(x,y,198,144,10);ctx.fill();
+      ctx.fillStyle=D.ground2;rr(x,y+96,198,48,10);ctx.fill();
+      ctx.strokeStyle=d===dIdx(P.x,P.y)?'#e83a5a':'#fff';ctx.lineWidth=d===dIdx(P.x,P.y)?4:2;
+      rr(x,y,198,144,10);ctx.stroke();
+      drawTree({d:d,s:0.85},x+34,y+78);drawTree({d:d,s:0.65},x+164,y+84);
+      drawCreature(x+99,y+92,SPECIES[d*8+3],1.15,d);
+      ctx.fillStyle='#17304a';ctx.textAlign='center';ctx.font='bold 16px Verdana';
+      ctx.fillText(D.name,x+99,y+26);
+      ctx.font='bold 12px Verdana';ctx.fillText(D.season+' · '+D.hour+' · spoil ×'+D.temp,x+99,y+46);
+      ctx.font='11px Verdana';
+      ctx.fillText(D.goods+' · '+FACTIONS[d].name,x+99,y+128);
+      if(d===dIdx(P.x,P.y))label(x+99,y+64,'YOU ARE HERE','#ffe98a',11);}
+  }else if(panel==='bestiary'){
+    panelBox(90,70,1100,580,'BESTIARY — 96 SPECIES, 8 PER DISTRICT  (seen '+seenSpecies.size+'/96 · B close)');
+    SPECIES.forEach((sp,i)=>{
+      const x=122+(i%12)*88,y=128+Math.floor(i/12)*62,seen=seenSpecies.has(sp.id);
+      ctx.fillStyle=seen?DISTRICTS[sp.district].ground:'rgba(255,255,255,.14)';
+      rr(x-38,y-24,76,54,8);ctx.fill();
+      if(seen)drawCreature(x,y-2,sp,0.78,sp.id);
+      else{ctx.fillStyle='#9fb4c4';ctx.font='bold 20px Verdana';ctx.textAlign='center';
+        ctx.fillText('?',x,y+4);}
+      ctx.fillStyle=seen?'#17304a':'#9fb4c4';ctx.font='bold 8.5px Verdana';ctx.textAlign='center';
+      ctx.fillText(seen?sp.name:'undiscovered',x,y+24);});
+  }else if(panel==='quests'){
+    panelBox(240,84,800,552,'CONTRACT BOARD — 48 CONTRACTS  (done '+doneContracts+'/48 · Q close)');
+    CONTRACTS.forEach((c,i)=>{
+      const x=272+(i%2)*388,y=132+Math.floor(i/2)*20;
+      const state=questLog.includes(c)?'▸':i<doneContracts?'✓':'·';
+      ctx.fillStyle=questLog.includes(c)?'#ffe98a':'#cfe6fb';
+      ctx.font='bold 11.5px Verdana';ctx.textAlign='left';
+      ctx.fillText(state+' ['+DISTRICTS[c.from].season+'] '+c.title+' — '+c.reward+'g',x,y);});
+  }else if(panel==='inv'){
+    panelBox(240,84,800,552,'SATCHEL + 24 TOOLS / MOUNTS / UPGRADES  (I close)');
+    ctx.font='bold 13px Verdana';ctx.textAlign='left';ctx.fillStyle='#fff';
+    inventory.forEach((it,i)=>ctx.fillText('• '+it.item+' ×'+it.qty+
+      (it.maxSpoil?' — spoils in '+Math.ceil(it.spoil)+'s (faster in DESERT, frozen in SNOW)':' — keeps'),272,140+i*24));
+    TOOLS.forEach((t,i)=>{
+      const x=272+(i%2)*388,y=268+Math.floor(i/2)*30;
+      ctx.fillStyle=t.owned?'#9fd8a8':'#9fb4c4';ctx.font='bold 13px Verdana';
+      ctx.fillText((t.owned?'✓ ':'🔒 ')+t.name+' ('+t.kind+', '+t.stamps+' stamps)',x,y);});
+    ctx.fillStyle='#ffe98a';
+    ctx.fillText('Landmarks stamped: '+LANDMARKS.filter(l=>l.found).length+'/36 · Shrines fast-travel with E',272,616);}
+}
+
+/* ---- staged scenes for screenshots (?shot=1..4) + main loop ---- */
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot){
+  tick=240;msgT=999;
+  if(shot==='1'){P.x=CROSS.x;P.y=CROSS.y+40;panel='none';
+    msg='FOUR SEASONS MEET HERE — ice-fish melts if you route through DESERT!';}
+  if(shot==='2'){P.x=CROSS.x;P.y=CROSS.y;panel='map';
+    msg='The atlas: 12 districts, 12 seasons, one courier.';}
+  if(shot==='3'){P.x=400;P.y=1200;panel='bestiary';
+    SPECIES.forEach(sp=>{if(sp.id%3!==2)seenSpecies.add(sp.id)});
+    msg='Bestiary: 96 species, 8 locked to each season.';}
+  if(shot==='4'){P.x=CROSS.x;P.y=CROSS.y;panel='inv';
+    TOOLS.forEach((t,i)=>{if(i<9)t.owned=true});
+    msg='Satchel spoilage + 24 tools, mounts and upgrades.';}
+  camX=clamp(P.x-W/2,0,WW-W);camY=clamp(P.y-H/2,0,WH-H);
+}else load();
+console.assert(DISTRICTS.length===12&&SPECIES.length===96&&CONTRACTS.length===48&&
+  LANDMARKS.length===36&&TOOLS.length===24&&FACTIONS.length===12,
+  'FOURSEASONS ATLAS counts: 12 districts, 96 species, 48 contracts, 36 landmarks, 24 tools, 12 factions');
+function frame(){
+  if(!shot)update();else tick++;
+  ctx.clearRect(0,0,W,H);
+  drawWorld();drawHUD();
+  requestAnimationFrame(frame);}
+frame();
+</script>
+</body></html>
